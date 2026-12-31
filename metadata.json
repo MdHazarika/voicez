@@ -1,0 +1,6 @@
+{
+  "name": "Voicez",
+  "description": "Voice synthesis studio to create custom voices, generate expressive text-to-speech, produce multi-speaker dialogue, and transcribe audio.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
