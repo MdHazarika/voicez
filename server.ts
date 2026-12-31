@@ -61,6 +61,21 @@ function isQuotaError(err: unknown): boolean {
   );
 }
 
+function isProviderUnavailableError(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  const e = err as { status?: number; code?: number; message?: string };
+  return (
+    e.status === 404 ||
+    e.code === 404 ||
+    Boolean(
+      e.message &&
+        /unable to find suitable provider|not.?found|not.?supported|model.*unavailable|no provider/i.test(
+          e.message
+        )
+    )
+  );
+}
+
 function splitLongText(raw: string, maxLen = 2800): string[] {
   const clean = raw.trim();
   if (clean.length <= maxLen) return [clean];
@@ -143,7 +158,7 @@ async function callTtsWithFallback({
   const candidateModels =
     safeModel === "gemini-3.8-flash-tts"
       ? ["gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts"]
-      : ["gemini-3.8-flash-lite-tts"];
+      : ["gemini-3.8-flash-lite-tts", "gemini-3.8-flash-tts"];
 
   let lastErr: unknown = null;
 
@@ -198,7 +213,11 @@ async function callTtsWithFallback({
             await sleep(750);
             continue;
           }
-          // Exhausted retries on this model -> break to try lite fallback
+          // Exhausted retries on this model -> break to try alternate model
+          break;
+        }
+        if (isProviderUnavailableError(err)) {
+          // Try alternate Gemini TTS model immediately
           break;
         }
         throw err;
@@ -226,6 +245,13 @@ function extractApiError(err: unknown): { status: number; message: string; fallb
     return {
       status: 429,
       message: "Cloud studio rate limit reached — switching to unlimited free browser voice.",
+      fallbackEligible: true,
+    };
+  }
+  if (isProviderUnavailableError(err)) {
+    return {
+      status: 404,
+      message: "Cloud voice model is temporarily unavailable — playing Voicez Free on your device.",
       fallbackEligible: true,
     };
   }

@@ -11,8 +11,11 @@ function getClients() {
   if (!apiKey) {
     return null;
   }
-  const ai = new GoogleGenAI({ apiKey });
-  const audioAi = new GoogleGenAI({ apiKey, apiVersion: "v1beta" });
+  const httpOptions = {
+    headers: { "User-Agent": "aistudio-build" },
+  };
+  const ai = new GoogleGenAI({ apiKey, httpOptions });
+  const audioAi = new GoogleGenAI({ apiKey, apiVersion: "v1beta", httpOptions });
   return { ai, audioAi };
 }
 
@@ -54,6 +57,21 @@ function isQuotaError(err: unknown): boolean {
     e.status === 429 ||
     e.code === 429 ||
     Boolean(e.message && /RESOURCE_EXHAUSTED|quota|rate.?limit/i.test(e.message))
+  );
+}
+
+function isProviderUnavailableError(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  const e = err as { status?: number; code?: number; message?: string };
+  return (
+    e.status === 404 ||
+    e.code === 404 ||
+    Boolean(
+      e.message &&
+        /unable to find suitable provider|not.?found|not.?supported|model.*unavailable|no provider/i.test(
+          e.message
+        )
+    )
   );
 }
 
@@ -140,7 +158,7 @@ async function callTtsWithFallback({
   const candidateModels =
     safeModel === "gemini-3.8-flash-tts"
       ? ["gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts"]
-      : ["gemini-3.8-flash-lite-tts"];
+      : ["gemini-3.8-flash-lite-tts", "gemini-3.8-flash-tts"];
 
   let lastErr: unknown = null;
 
@@ -197,6 +215,10 @@ async function callTtsWithFallback({
           }
           break;
         }
+        if (isProviderUnavailableError(err)) {
+          // Immediately try the alternate Gemini TTS model
+          break;
+        }
         throw err;
       }
     }
@@ -230,6 +252,13 @@ function extractApiError(err: unknown): { status: number; message: string; fallb
     return {
       status: 429,
       message: "Cloud studio rate limit reached — switching to unlimited free browser voice.",
+      fallbackEligible: true,
+    };
+  }
+  if (isProviderUnavailableError(err)) {
+    return {
+      status: 404,
+      message: "Cloud voice model is temporarily unavailable — playing Voicez Free on your device.",
       fallbackEligible: true,
     };
   }

@@ -725,7 +725,7 @@ export default function App() {
       {toast ? (
         <div
           role="status"
-          className="fixed top-[76px] left-1/2 z-50 -translate-x-1/2 rounded-full bg-[#231A12] px-4 py-2 text-[12.5px] font-medium text-[#FAF5EE] shadow-[0_10px_26px_rgba(35,26,18,0.22)] whitespace-nowrap"
+          className="fixed top-[76px] left-1/2 z-50 w-max max-w-[calc(100vw-2rem)] -translate-x-1/2 rounded-2xl bg-[#231A12] px-4 py-2 text-center text-[12.5px] font-medium leading-snug text-[#FAF5EE] shadow-[0_10px_26px_rgba(35,26,18,0.22)] break-words"
         >
           {toast}
         </div>

@@ -106,9 +106,6 @@ async function postJson<T>(url: string, body: Record<string, unknown>): Promise<
   }
 
   if (!res.ok) {
-    if (res.status === 404 || res.status === 405) {
-      backendUnavailable = true;
-    }
     const eligible = isFallbackStatus(res.status) || !isJson || Boolean(data?.fallbackEligible);
     throw new ApiError(
       data?.error || `Request failed (${res.status}).`,
