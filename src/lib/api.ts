@@ -110,7 +110,12 @@ async function postJson<T>(url: string, body: Record<string, unknown>): Promise<
   }
 
   if (!res.ok) {
-    const eligible = isFallbackStatus(res.status) || !isJson || Boolean(data?.fallbackEligible);
+    const hasExplicitFlag = typeof data?.fallbackEligible === "boolean";
+    const eligible = !isJson
+      ? true
+      : hasExplicitFlag
+        ? Boolean(data.fallbackEligible)
+        : isFallbackStatus(res.status);
     throw new ApiError(
       data?.error || `Request failed (${res.status}).`,
       res.status,
