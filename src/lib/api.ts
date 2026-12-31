@@ -37,7 +37,7 @@ export function probeBackendHealth(): Promise<boolean> {
   backendProbePromise = (async () => {
     try {
       const controller = new AbortController();
-      const timeout = window.setTimeout(() => controller.abort(), 3500);
+      const timeout = window.setTimeout(() => controller.abort(), 12000);
       const res = await fetch("/api/health", {
         method: "GET",
         headers: { Accept: "application/json" },
@@ -45,8 +45,11 @@ export function probeBackendHealth(): Promise<boolean> {
       }).finally(() => window.clearTimeout(timeout));
 
       const contentType = res.headers.get("content-type") || "";
-      if (!res.ok || !contentType.includes("application/json")) {
+      if (!contentType.includes("application/json")) {
         backendUnavailable = true;
+        return false;
+      }
+      if (!res.ok) {
         return false;
       }
       const data = await res.json().catch(() => null);
@@ -56,7 +59,8 @@ export function probeBackendHealth(): Promise<boolean> {
       }
       return true;
     } catch {
-      backendUnavailable = true;
+      // Do NOT permanently lock out the backend on a cold-start timeout or transient blip
+      backendProbePromise = null;
       return false;
     }
   })();

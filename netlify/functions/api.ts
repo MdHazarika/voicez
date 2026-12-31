@@ -148,17 +148,15 @@ async function callTtsWithFallback({
   language: string;
   style: string;
 }): Promise<{ data: string; mimeType: string; model: string; cached: boolean; usedFallbackModel: boolean }> {
-  const safeModel = ALLOWED_TTS_MODELS.has(preferredModel) ? preferredModel : "gemini-3.8-flash-lite-tts";
+  const safeModel = ALLOWED_TTS_MODELS.has(preferredModel) ? preferredModel : "gemini-3.8-flash-tts";
   const cacheKey = `${safeModel}|${voice}|${language}|${style}|${text}`;
   const cachedHit = getCachedTts(cacheKey);
   if (cachedHit) {
     return { ...cachedHit, cached: true, usedFallbackModel: false };
   }
 
-  const candidateModels =
-    safeModel === "gemini-3.8-flash-tts"
-      ? ["gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts"]
-      : ["gemini-3.8-flash-lite-tts", "gemini-3.8-flash-tts"];
+  // Always try gemini-3.8-flash-tts first (~2.8s fast path; avoids flash-lite stalls inside Netlify timeouts)
+  const candidateModels = ["gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts"];
 
   let lastErr: unknown = null;
 
@@ -258,8 +256,8 @@ function extractApiError(err: unknown): { status: number; message: string; fallb
   if (isProviderUnavailableError(err)) {
     return {
       status: 404,
-      message: "Cloud voice model is temporarily unavailable — playing Voicez Free on your device.",
-      fallbackEligible: true,
+      message: "Cloud studio voice model is unavailable for this API key in Netlify.",
+      fallbackEligible: false,
     };
   }
   return { status: status >= 400 && status < 600 ? status : 500, message: rawMessage, fallbackEligible: false };
@@ -333,7 +331,11 @@ export default async function handler(req: Request): Promise<Response> {
   }
 
   if (req.method === "GET" && route === "/api/health") {
-    return jsonResponse({ ok: true, hasKey: Boolean(process.env.GEMINI_API_KEY?.trim()) });
+    return jsonResponse({
+      ok: true,
+      runtime: "netlify",
+      hasKey: Boolean(process.env.GEMINI_API_KEY?.trim()),
+    });
   }
 
   if (req.method !== "POST") {
@@ -376,7 +378,7 @@ export default async function handler(req: Request): Promise<Response> {
 
       const safeVoice = typeof voice === "string" && ALLOWED_BASE_VOICES.has(voice) ? voice : "Kore";
       const safeModel =
-        typeof model === "string" && ALLOWED_TTS_MODELS.has(model) ? model : "gemini-3.8-flash-lite-tts";
+        typeof model === "string" && ALLOWED_TTS_MODELS.has(model) ? model : "gemini-3.8-flash-tts";
       const safeLanguage = typeof language === "string" && language.trim() ? language.trim() : "en-US";
       const composedStyle = buildDeliveryStyle({
         baseStyle,
@@ -672,7 +674,7 @@ For each candidate provide:
             audioAi,
             text: sampleText,
             voice: safeVoice,
-            preferredModel: "gemini-3.8-flash-lite-tts",
+            preferredModel: "gemini-3.8-flash-tts",
             language: safeLanguage,
             style: cand.stylePrompt,
           });
@@ -815,7 +817,7 @@ Return JSON with:
           audioAi,
           text: sampleText,
           voice: safeVoice,
-          preferredModel: "gemini-3.8-flash-lite-tts",
+          preferredModel: "gemini-3.8-flash-tts",
           language: safeLanguage,
           style: parsed.stylePrompt,
         });

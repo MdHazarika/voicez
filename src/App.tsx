@@ -341,7 +341,7 @@ export default function App() {
       const res = await generateTtsAudio({
         text: sample,
         voice: voice.baseVoice,
-        model: "gemini-3.8-flash-lite-tts",
+        model: "gemini-3.8-flash-tts",
         language: voice.language || "en-US",
         baseStyle: voice.stylePrompt,
         customStyle: "",
@@ -372,9 +372,11 @@ export default function App() {
           1,
           20
         );
-        if (err.status === 429) {
-          showToast("Cloud limit hit — playing free preview");
-        }
+        showToast(
+          err.status === 429
+            ? "Cloud limit hit — playing free preview"
+            : "Playing Voicez Free (device voice)"
+        );
       } else {
         showToast(err instanceof Error ? err.message : "Unable to preview voice.");
       }
