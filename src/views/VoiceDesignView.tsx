@@ -10,9 +10,16 @@ import {
   Wand2,
 } from "lucide-react";
 import { BASE_VOICES, LANGUAGES, ORB_GRADIENTS } from "../data/voices";
-import { analyzeVoiceSample, designVoicePersonas, generateScript } from "../lib/api";
+import {
+  ApiError,
+  analyzeVoiceSample,
+  designVoicePersonas,
+  generateScript,
+  isBackendUnavailable,
+} from "../lib/api";
 import { base64ToBlob, fileToBase64, formatTime } from "../lib/audioStore";
 import { speakLocalText, stopAllLocalSpeech } from "../lib/localSpeech";
+import { analyzeVoiceSampleLocally, normalizeAudioMimeType } from "../lib/localVoiceAnalyzer";
 import { BaseVoiceId, VoicePreviewCandidate, VoiceProfile } from "../types/studio";
 import { SaveVoiceModal } from "../components/SaveVoiceModal";
 import { BrandMark } from "../components/BrandMark";
@@ -45,6 +52,107 @@ const PROMPT_EXAMPLES = [
   "A warm Assamese storyteller with soft Brahmaputra valley cadence, expressive warmth, and gentle literary rhythm.",
   "A silky Hindi audiobook narrator with calm Mumbai studio diction, intimate depth, and emotional clarity.",
 ];
+
+const LOCAL_PREVIEW_LINES: Record<string, string> = {
+  hi: "नमस्ते, मैं आपकी अगली कहानी के लिए तैयार हूँ। हर शब्द को गर्मजोशी और स्पष्टता के साथ सुनिए।",
+  as: "নমস্কাৰ, মই আপোনাৰ পৰৱৰ্তী কাহিনীৰ বাবে সাজু। প্ৰতিটো শব্দ মৰম আৰু স্পষ্টতাৰে শুনক।",
+  bn: "নমস্কার, আমি আপনার পরবর্তী গল্পের জন্য প্রস্তুত। প্রতিটি শব্দ উষ্ণতা ও স্পষ্টতার সাথে শুনুন।",
+  es: "Hola, cada gran historia comienza con una voz que invita a escuchar con atención.",
+  fr: "Bonjour, chaque belle histoire commence par une voix chaleureuse et naturelle.",
+};
+
+function buildLocalPreviewText(language: string, tone: string, accent: string): string {
+  const prefix = language.toLowerCase().split("-")[0];
+  if (LOCAL_PREVIEW_LINES[prefix]) return LOCAL_PREVIEW_LINES[prefix];
+  return `Here is a ${tone.toLowerCase()} ${accent} voice crafted in Voicez Studio. Close your eyes for a moment, and imagine where this story takes you next.`;
+}
+
+function pickLocalBaseVoices(gender: string, preferred: BaseVoiceId | "auto"): BaseVoiceId[] {
+  if (preferred !== "auto") return [preferred, preferred, preferred];
+  if (gender === "Female") return ["Kore", "Zephyr", "Puck"];
+  if (gender === "Male") return ["Charon", "Fenrir", "Puck"];
+  return ["Zephyr", "Kore", "Puck"];
+}
+
+function buildLocalDesignPersonas(params: {
+  prompt: string;
+  gender: string;
+  age: string;
+  accent: string;
+  tone: string;
+  language: string;
+  languageLabel: string;
+  preferredBaseVoice: BaseVoiceId | "auto";
+}): VoicePreviewCandidate[] {
+  const baseList = pickLocalBaseVoices(params.gender, params.preferredBaseVoice);
+  const takes: Array<{
+    suffix: string;
+    label: string;
+    nameFemale: string;
+    nameMale: string;
+    nameNeutral: string;
+    summary: string;
+    styleTail: string;
+    category: VoicePreviewCandidate["category"];
+  }> = [
+    {
+      suffix: "balanced",
+      label: "Balanced Studio",
+      nameFemale: "Meera",
+      nameMale: "Julian",
+      nameNeutral: "River",
+      summary: `${params.tone}, poised ${params.accent} ${params.gender.toLowerCase()} persona shaped for narration, podcasts, and everyday storytelling.`,
+      styleTail: "balanced natural pacing, clear studio articulation",
+      category: "Narration",
+    },
+    {
+      suffix: "intimate",
+      label: "Intimate Close",
+      nameFemale: "Aria",
+      nameMale: "Daniel",
+      nameNeutral: "Rowan",
+      summary: `Closer, softer ${params.age.toLowerCase()} ${params.accent} delivery with gentle breathiness and warm literary cadence.`,
+      styleTail: "close-mic intimacy, unhurried emotional pauses",
+      category: "Audiobook",
+    },
+    {
+      suffix: "bright",
+      label: "Bright Presence",
+      nameFemale: "Nadia",
+      nameMale: "Arjun",
+      nameNeutral: "Skye",
+      summary: `Crisp, confident ${params.accent} voice with forward energy tailored for creators, explainers, and broadcast reads.`,
+      styleTail: "crisp forward diction, lively engaging tone",
+      category: "Conversational",
+    },
+  ];
+
+  const stamp = Date.now();
+  return takes.map((take, idx) => {
+    const suggestedName =
+      params.gender === "Female"
+        ? take.nameFemale
+        : params.gender === "Male"
+          ? take.nameMale
+          : take.nameNeutral;
+    return {
+      id: `local_design_${stamp}_${take.suffix}`,
+      label: take.label,
+      suggestedName,
+      baseVoice: baseList[idx],
+      stylePrompt: `${params.prompt.trim() || `${params.tone} ${params.age} ${params.accent} ${params.gender} voice`}. ${take.styleTail}.`,
+      summary: take.summary,
+      gender: params.gender,
+      age: params.age,
+      accent: params.accent,
+      category: take.category,
+      language: params.language,
+      languageLabel: params.languageLabel,
+      audioBase64: "",
+      mimeType: "local/speech",
+    };
+  });
+}
 
 export function VoiceDesignView({ onSaveVoice }: VoiceDesignViewProps) {
   const [mode, setMode] = useState<"prompt" | "sample">("prompt");
@@ -132,14 +240,19 @@ export function VoiceDesignView({ onSaveVoice }: VoiceDesignViewProps) {
   const handleAutoWritePreview = async () => {
     setIsWritingPreview(true);
     setError(null);
+    const selectedLang = LANGUAGES.find((l) => l.code === language);
     try {
+      if (isBackendUnavailable() || !navigator.onLine) {
+        setPreviewText(buildLocalPreviewText(language, tone, accent));
+        return;
+      }
       const res = await generateScript({
         mode: "voice_preview",
         voiceDescription: `${tone} ${age} ${accent} ${gender} voice. ${prompt}`,
       });
       if (res.text) setPreviewText(res.text);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not generate preview text.");
+    } catch {
+      setPreviewText(buildLocalPreviewText(selectedLang?.code || language, tone, accent));
     } finally {
       setIsWritingPreview(false);
     }
@@ -150,7 +263,30 @@ export function VoiceDesignView({ onSaveVoice }: VoiceDesignViewProps) {
     setError(null);
     setIsGenerating(true);
     const selectedLang = LANGUAGES.find((l) => l.code === language);
+    const applyLocalFallback = () => {
+      const localPreviews = buildLocalDesignPersonas({
+        prompt,
+        gender,
+        age,
+        accent,
+        tone,
+        language,
+        languageLabel: selectedLang?.group || "English",
+        preferredBaseVoice: baseVoice,
+      });
+      Object.values(previewUrlsRef.current).forEach((u) => URL.revokeObjectURL(u));
+      previewUrlsRef.current = {};
+      setPreviews(localPreviews);
+      if (localPreviews[0]) {
+        setTimeout(() => togglePlayPreview(localPreviews[0]), 120);
+      }
+    };
+
     try {
+      if (isBackendUnavailable() || !navigator.onLine) {
+        applyLocalFallback();
+        return;
+      }
       const res = await designVoicePersonas({
         prompt,
         previewText,
@@ -166,7 +302,18 @@ export function VoiceDesignView({ onSaveVoice }: VoiceDesignViewProps) {
         setTimeout(() => togglePlayPreview(res.previews[0]), 120);
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to generate voice previews.");
+      const shouldFallback =
+        !(err instanceof ApiError) ||
+        err.fallbackEligible ||
+        err.status === 404 ||
+        err.status === 429 ||
+        err.status >= 500 ||
+        err.status === 0;
+      if (shouldFallback) {
+        applyLocalFallback();
+      } else {
+        setError(err instanceof Error ? err.message : "Failed to generate voice previews.");
+      }
     } finally {
       setIsGenerating(false);
     }
@@ -230,11 +377,16 @@ export function VoiceDesignView({ onSaveVoice }: VoiceDesignViewProps) {
     setError(null);
     setIsGenerating(true);
     const selectedLang = LANGUAGES.find((l) => l.code === language);
+    const cleanMime = normalizeAudioMimeType(sampleBlob.type);
+
     try {
+      if (!navigator.onLine || isBackendUnavailable()) {
+        throw new ApiError("Local analysis", 404, true);
+      }
       const base64 = await fileToBase64(sampleBlob);
       const res = await analyzeVoiceSample({
         audioBase64: base64,
-        mimeType: sampleBlob.type || "audio/webm",
+        mimeType: cleanMime,
         previewText,
         language,
         languageLabel: selectedLang?.group || "English",
@@ -244,7 +396,28 @@ export function VoiceDesignView({ onSaveVoice }: VoiceDesignViewProps) {
       setPreviews([res.preview]);
       setTimeout(() => togglePlayPreview(res.preview), 120);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to analyze voice sample.");
+      // Fallback to real on-device pitch/energy/brightness acoustic matching if API is unavailable (404/429/5xx/offline)
+      const shouldFallbackLocally =
+        !(err instanceof ApiError) ||
+        err.fallbackEligible ||
+        err.status === 404 ||
+        err.status === 429 ||
+        err.status >= 500 ||
+        err.status === 0;
+
+      if (shouldFallbackLocally) {
+        const localMatch = await analyzeVoiceSampleLocally(sampleBlob, {
+          language,
+          languageLabel: selectedLang?.group || "English",
+          accentHint: accent,
+        });
+        Object.values(previewUrlsRef.current).forEach((u) => URL.revokeObjectURL(u));
+        previewUrlsRef.current = {};
+        setPreviews([localMatch]);
+        setTimeout(() => togglePlayPreview(localMatch), 120);
+      } else {
+        setError(err instanceof Error ? err.message : "Failed to analyze voice sample.");
+      }
     } finally {
       setIsGenerating(false);
     }

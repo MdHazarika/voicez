@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ExternalLink, Menu, X } from "lucide-react";
 import { BUILT_IN_VOICES, DEFAULT_TTS_SETTINGS, SAMPLE_SCRIPTS } from "./data/voices";
-import { ApiError, generateTtsAudio } from "./lib/api";
+import { ApiError, generateTtsAudio, isBackendUnavailable, probeBackendHealth } from "./lib/api";
 import {
   LocalSpeakController,
   LocalTrackState,
+  speakLocalDialogue,
   speakLocalText,
   stopAllLocalSpeech,
 } from "./lib/localSpeech";
@@ -91,6 +92,7 @@ export default function App() {
   const previewBlobCacheRef = useRef<Map<string, { blob: Blob; mimeType: string }>>(new Map());
 
   useEffect(() => {
+    void probeBackendHealth();
     return () => {
       if (activeUrlRef.current) URL.revokeObjectURL(activeUrlRef.current);
       stopAllLocalSpeech();
@@ -181,8 +183,8 @@ export default function App() {
     const trimmed = ttsText.trim();
     const snippetTitle = trimmed.slice(0, 38) + (trimmed.length > 38 ? "…" : "");
 
-    // Free Unlimited device voice mode (zero API quota, zero credits, works offline)
-    if (ttsSettings.model === "local-free" || !navigator.onLine) {
+    // Free Unlimited device voice mode (zero API quota, zero credits, works offline & on static hosts)
+    if (ttsSettings.model === "local-free" || !navigator.onLine || isBackendUnavailable()) {
       const nextCount = addCharsUsed(trimmed.length);
       setCharsUsed(nextCount);
       const localItem: HistoryItem = {
@@ -290,7 +292,11 @@ export default function App() {
           ttsSettings.speed,
           ttsSettings.exaggeration
         );
-        showToast("Cloud limit hit — playing free unlimited voice");
+        showToast(
+          err.status === 429
+            ? "Cloud limit hit — playing free unlimited voice"
+            : "Playing with Voicez Free on your device"
+        );
       } else {
         setTtsError(err instanceof Error ? err.message : "Speech generation failed.");
       }
@@ -304,7 +310,7 @@ export default function App() {
       voice.sampleText ||
       `Hello, I'm ${voice.name}. This is a preview of my voice ready for your next project.`;
 
-    if (ttsSettings.model === "local-free" || !navigator.onLine) {
+    if (ttsSettings.model === "local-free" || !navigator.onLine || isBackendUnavailable()) {
       playLocalVoice(
         sample,
         voice,
@@ -366,7 +372,9 @@ export default function App() {
           1,
           20
         );
-        showToast("Cloud limit hit — playing free preview");
+        if (err.status === 429) {
+          showToast("Cloud limit hit — playing free preview");
+        }
       } else {
         showToast(err instanceof Error ? err.message : "Unable to preview voice.");
       }
@@ -470,6 +478,59 @@ export default function App() {
     saveHistoryMeta(nextHistory);
     setCharsUsed(addCharsUsed(payload.charCount));
     playBlob(id, payload.blob, payload.mimeType, payload.title, payload.subtitle, payload.orbGradient, 1);
+  };
+
+  const handlePlayLocalDialogue = (payload: {
+    segments: Array<{ text: string; language?: string; gender?: string }>;
+    title: string;
+    subtitle: string;
+    orbGradient: string;
+    text: string;
+    charCount: number;
+  }) => {
+    setActiveTrack(null);
+    const id = `local_dlg_${Date.now()}`;
+    const localItem: HistoryItem = {
+      id,
+      text: payload.text,
+      voiceId: "dialogue",
+      voiceName: payload.title,
+      voiceOrb: payload.orbGradient,
+      model: "local-free",
+      language: payload.segments[0]?.language || "en-US",
+      charCount: payload.charCount,
+      createdAt: Date.now(),
+      mimeType: "local/speech",
+      type: "dialogue",
+    };
+    const nextHistory = [localItem, ...history].slice(0, 60);
+    setHistory(nextHistory);
+    saveHistoryMeta(nextHistory);
+    setCharsUsed(addCharsUsed(payload.charCount));
+
+    const controller = speakLocalDialogue(payload.segments, {
+      onStart: () => {
+        setLocalTrack({
+          id,
+          title: payload.title,
+          subtitle: payload.subtitle,
+          orbGradient: payload.orbGradient,
+          isPlaying: true,
+          isPaused: false,
+          progress: 0.08,
+          speed: 1,
+        });
+      },
+      onProgress: (ratio) => {
+        setLocalTrack((curr) =>
+          curr && curr.id === id ? { ...curr, progress: Math.max(0.08, ratio) } : curr
+        );
+      },
+      onEnd: () => {
+        setLocalTrack((curr) => (curr && curr.id === id ? null : curr));
+      },
+    });
+    localControllerRef.current = controller;
   };
 
   const showInAppBanner = pwa.inAppInfo.isInApp && !pwa.isInstalled && !bannerDismissed;
@@ -583,7 +644,11 @@ export default function App() {
         ) : null}
 
         {activeView === "studio" ? (
-          <StudioDialogueView voices={allVoices} onGenerated={handleDialogueGenerated} />
+          <StudioDialogueView
+            voices={allVoices}
+            onGenerated={handleDialogueGenerated}
+            onPlayLocalDialogue={handlePlayLocalDialogue}
+          />
         ) : null}
 
         {activeView === "stt" ? (

@@ -21,7 +21,7 @@ import {
 } from "../data/voices";
 import { HistoryItem, TtsSettings, VoiceProfile } from "../types/studio";
 import { formatRelativeDate } from "../lib/audioStore";
-import { generateScript } from "../lib/api";
+import { generateScript, isBackendUnavailable } from "../lib/api";
 import { VoiceOrb } from "../components/VoiceOrb";
 import { BrandMark } from "../components/BrandMark";
 
@@ -93,18 +93,34 @@ export function TextToSpeechView({
     });
   };
 
+  const pickLocalDraft = () => {
+    const langPrefix = (settings.language || selectedVoice.language || "en").split("-")[0];
+    const matching = SAMPLE_SCRIPTS.find(
+      (s) => s.language && s.language.toLowerCase().startsWith(langPrefix)
+    );
+    if (matching) return matching.text;
+    const alt = SAMPLE_SCRIPTS.find((s) => s.text !== text) || SAMPLE_SCRIPTS[0];
+    return alt.text;
+  };
+
   const handleAutoWrite = async () => {
     setWritingScript(true);
     try {
+      if (isBackendUnavailable() || !navigator.onLine) {
+        onTextChange(pickLocalDraft());
+        return;
+      }
       const res = await generateScript({
         mode: "tts",
         topic: `${selectedVoice.category} voiceover piece showcasing a ${selectedVoice.languageLabel || "English"} ${selectedVoice.accent.toLowerCase()} voice`,
       });
       if (res.text) {
         onTextChange(res.text);
+      } else {
+        onTextChange(pickLocalDraft());
       }
     } catch {
-      // Preserve current script on failure
+      onTextChange(pickLocalDraft());
     } finally {
       setWritingScript(false);
     }

@@ -270,6 +270,15 @@ function buildDeliveryStyle({
   return parts.length > 0 ? parts.join(". ") : "Clear, natural studio delivery";
 }
 
+function normalizeAudioMime(raw: unknown): string {
+  const base = String(raw || "audio/webm").split(";")[0].trim().toLowerCase();
+  if (!base) return "audio/webm";
+  if (base === "audio/x-m4a" || base === "audio/m4a") return "audio/mp4";
+  if (base === "audio/x-wav" || base === "audio/wave") return "audio/wav";
+  if (base === "audio/mp3") return "audio/mpeg";
+  return base;
+}
+
 function safeJsonParse<T>(raw: string | undefined, fallback: T): T {
   if (!raw) return fallback;
   const trimmed = raw.trim();
@@ -667,12 +676,14 @@ For each candidate provide:
           ? previewText.trim().slice(0, 500)
           : "Hello, this is a preview of my newly matched studio voice. Listen closely to the cadence, tone, and warmth as I read this line aloud.";
 
+      const cleanMime = normalizeAudioMime(mimeType);
       const analysisInteraction = await ai.interactions.create({
         model: "gemini-helium",
+        generation_config: { thinking_level: "minimal" },
         input: [
           {
             type: "audio",
-            mime_type: mimeType,
+            mime_type: cleanMime,
             data: audioBase64,
           },
           {
@@ -782,13 +793,14 @@ Return JSON with:
         return res.status(400).json({ error: "Please upload or record an audio clip to transcribe." });
       }
 
+      const cleanSttMime = normalizeAudioMime(mimeType);
       const interaction = await audioAi.interactions.create({
         model: "gemini-3.5-transcribe",
         input: [
           {
             type: "audio",
             data: audioBase64,
-            mime_type: mimeType,
+            mime_type: cleanSttMime,
           },
           {
             type: "text",
@@ -859,6 +871,11 @@ Return JSON array of objects with: speakerIndex (0 or 1), text (1-2 sentences), 
       console.error("Script generate error:", message);
       return res.status(status).json({ error: message });
     }
+  });
+
+  // Explicit JSON 404 for unknown API routes (prevents HTML 404 responses)
+  app.all("/api/*", (_req, res) => {
+    res.status(404).json({ error: "API route not found.", fallbackEligible: true });
   });
 
   // Dev: mount Vite middlewares; Prod: serve built dist/

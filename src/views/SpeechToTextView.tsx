@@ -1,7 +1,25 @@
 import { useEffect, useRef, useState } from "react";
 import { ArrowRight, Check, Copy, Download, FileAudio, Loader2, Mic, Square, Upload } from "lucide-react";
-import { transcribeAudio } from "../lib/api";
+import { ApiError, isBackendUnavailable, transcribeAudio } from "../lib/api";
 import { downloadBlob, fileToBase64, formatTime } from "../lib/audioStore";
+
+interface SpeechRecognitionResultLike {
+  transcript: string;
+}
+
+interface SpeechRecognitionEventLike {
+  results: ArrayLike<{ 0: SpeechRecognitionResultLike; isFinal: boolean }>;
+}
+
+interface SpeechRecognitionLike {
+  continuous: boolean;
+  interimResults: boolean;
+  lang: string;
+  onresult: ((ev: SpeechRecognitionEventLike) => void) | null;
+  onerror: (() => void) | null;
+  start: () => void;
+  stop: () => void;
+}
 
 interface SpeechToTextViewProps {
   onSendToTts: (transcript: string) => void;
@@ -21,12 +39,19 @@ export function SpeechToTextView({ onSendToTts }: SpeechToTextViewProps) {
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
+  const liveTranscriptRef = useRef<string>("");
   const timerRef = useRef<number | null>(null);
 
   useEffect(() => {
     return () => {
       if (audioUrl) URL.revokeObjectURL(audioUrl);
       if (timerRef.current) window.clearInterval(timerRef.current);
+      try {
+        recognitionRef.current?.stop();
+      } catch {
+        // ignore stop errors on unmount
+      }
     };
   }, [audioUrl]);
 
@@ -42,9 +67,47 @@ export function SpeechToTextView({ onSendToTts }: SpeechToTextViewProps) {
     setAudioUrl(URL.createObjectURL(file));
   };
 
+  const startLiveRecognition = () => {
+    const win = window as unknown as {
+      SpeechRecognition?: new () => SpeechRecognitionLike;
+      webkitSpeechRecognition?: new () => SpeechRecognitionLike;
+    };
+    const Ctor = win.SpeechRecognition || win.webkitSpeechRecognition;
+    if (!Ctor) return;
+    try {
+      const rec = new Ctor();
+      rec.continuous = true;
+      rec.interimResults = true;
+      rec.lang = navigator.language || "en-US";
+      liveTranscriptRef.current = "";
+      rec.onresult = (ev) => {
+        let combined = "";
+        for (let i = 0; i < ev.results.length; i++) {
+          combined += ev.results[i][0]?.transcript || "";
+        }
+        const clean = combined.trim();
+        liveTranscriptRef.current = clean;
+        if (clean) setTranscript(clean);
+      };
+      rec.onerror = () => {
+        // Ignore browser dictation errors; recorded audio clip still works
+      };
+      rec.start();
+      recognitionRef.current = rec;
+    } catch {
+      recognitionRef.current = null;
+    }
+  };
+
   const toggleRecording = async () => {
     if (isRecording) {
       mediaRecorderRef.current?.stop();
+      try {
+        recognitionRef.current?.stop();
+      } catch {
+        // ignore
+      }
+      recognitionRef.current = null;
       setIsRecording(false);
       if (timerRef.current) {
         window.clearInterval(timerRef.current);
@@ -67,6 +130,7 @@ export function SpeechToTextView({ onSendToTts }: SpeechToTextViewProps) {
       };
       mediaRecorderRef.current = recorder;
       recorder.start();
+      startLiveRecognition();
       setRecordSeconds(0);
       setIsRecording(true);
       timerRef.current = window.setInterval(() => setRecordSeconds((s) => s + 1), 1000);
@@ -81,6 +145,16 @@ export function SpeechToTextView({ onSendToTts }: SpeechToTextViewProps) {
       return;
     }
     setError(null);
+    if (isBackendUnavailable() || !navigator.onLine) {
+      if (liveTranscriptRef.current) {
+        setTranscript(liveTranscriptRef.current);
+        return;
+      }
+      setError(
+        "File transcription needs the backend server. On this static site, tap Record audio to dictate live with your browser."
+      );
+      return;
+    }
     setIsTranscribing(true);
     try {
       const base64 = await fileToBase64(audioBlob);
@@ -90,7 +164,17 @@ export function SpeechToTextView({ onSendToTts }: SpeechToTextViewProps) {
       });
       setTranscript(res.transcript || "");
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Transcription failed.");
+      if (err instanceof ApiError && err.fallbackEligible) {
+        if (liveTranscriptRef.current) {
+          setTranscript(liveTranscriptRef.current);
+          return;
+        }
+        setError(
+          "File transcription needs the backend server. Tap Record audio to dictate live right in your browser."
+        );
+      } else {
+        setError(err instanceof Error ? err.message : "Transcription failed.");
+      }
     } finally {
       setIsTranscribing(false);
     }

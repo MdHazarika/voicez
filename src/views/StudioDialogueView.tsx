@@ -1,7 +1,12 @@
 import { useState } from "react";
 import { ArrowDown, ArrowUp, Loader2, PenLine, Plus, Trash2 } from "lucide-react";
 import { AUDIO_TAGS } from "../data/voices";
-import { ApiError, generateDialogueAudio, generateScript } from "../lib/api";
+import {
+  ApiError,
+  generateDialogueAudio,
+  generateScript,
+  isBackendUnavailable,
+} from "../lib/api";
 import { base64ToBlob } from "../lib/audioStore";
 import { speakLocalDialogue } from "../lib/localSpeech";
 import { DialogueTurn, VoiceProfile } from "../types/studio";
@@ -18,9 +23,21 @@ interface StudioDialogueViewProps {
     text: string;
     charCount: number;
   }) => void;
+  onPlayLocalDialogue?: (payload: {
+    segments: Array<{ text: string; language?: string; gender?: string }>;
+    title: string;
+    subtitle: string;
+    orbGradient: string;
+    text: string;
+    charCount: number;
+  }) => void;
 }
 
-export function StudioDialogueView({ voices, onGenerated }: StudioDialogueViewProps) {
+export function StudioDialogueView({
+  voices,
+  onGenerated,
+  onPlayLocalDialogue,
+}: StudioDialogueViewProps) {
   const firstVoice = voices[0]?.id || "rachel";
   const secondVoice = voices[1]?.id || voices[0]?.id || "adam";
 
@@ -81,10 +98,49 @@ export function StudioDialogueView({ voices, onGenerated }: StudioDialogueViewPr
     setTurns((prev) => prev.filter((t) => t.id !== id));
   };
 
+  const applyLocalDialogueDraft = () => {
+    const speakerA = voiceById(turns[0]?.voiceId || firstVoice).id;
+    const speakerB = voiceById(
+      turns.find((t) => t.voiceId !== speakerA)?.voiceId || secondVoice
+    ).id;
+    const subject = topic.trim() || "what makes a story unforgettable";
+    const stamp = Date.now();
+    setTurns([
+      {
+        id: `turn_${stamp}_0`,
+        voiceId: speakerA,
+        direction: "Warm, upbeat host",
+        text: `Welcome back everyone. Today we're diving into ${subject} and why it matters right now.`,
+      },
+      {
+        id: `turn_${stamp}_1`,
+        voiceId: speakerB,
+        direction: "Curious, thoughtful co-host",
+        text: `I'm glad we're talking about this. Most people overlook the subtle pacing and emotion behind it.`,
+      },
+      {
+        id: `turn_${stamp}_2`,
+        voiceId: speakerA,
+        direction: "Engaged, encouraging",
+        text: `Exactly! When the tone feels natural and relaxed, listeners stay connected from the very first line.`,
+      },
+      {
+        id: `turn_${stamp}_3`,
+        voiceId: speakerB,
+        direction: "Smiling, wrapping up",
+        text: `Couldn't agree more. Let's keep it honest, clear, and fun every single episode.`,
+      },
+    ]);
+  };
+
   const handleAutoWrite = async () => {
     setIsWriting(true);
     setError(null);
     try {
+      if (isBackendUnavailable() || !navigator.onLine) {
+        applyLocalDialogueDraft();
+        return;
+      }
       const res = await generateScript({
         mode: "dialogue",
         topic: topic.trim() || "designing expressive human voices for podcasts and film",
@@ -102,11 +158,39 @@ export function StudioDialogueView({ voices, onGenerated }: StudioDialogueViewPr
             text: line.text || "",
           }))
         );
+      } else {
+        applyLocalDialogueDraft();
       }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not draft dialogue script.");
+    } catch {
+      applyLocalDialogueDraft();
     } finally {
       setIsWriting(false);
+    }
+  };
+
+  const playDialogueLocally = (nonEmpty: DialogueTurn[]) => {
+    const segments = nonEmpty.map((t) => {
+      const v = voiceById(t.voiceId);
+      return {
+        text: t.text.trim(),
+        language: v.language || "en-US",
+        gender: v.gender,
+      };
+    });
+    const uniqueNames = Array.from(new Set(nonEmpty.map((t) => voiceById(t.voiceId).name)));
+    const title = `Dialogue · ${uniqueNames.slice(0, 2).join(" & ")}${uniqueNames.length > 2 ? ` +${uniqueNames.length - 2}` : ""}`;
+    const subtitle = `${uniqueNames.length} speakers · Free`;
+    if (onPlayLocalDialogue) {
+      onPlayLocalDialogue({
+        segments,
+        title,
+        subtitle,
+        orbGradient: voiceById(nonEmpty[0].voiceId).orbGradient,
+        text: nonEmpty.map((t) => `${voiceById(t.voiceId).name}: ${t.text.trim()}`).join("\n"),
+        charCount: totalChars,
+      });
+    } else {
+      speakLocalDialogue(segments, {});
     }
   };
 
@@ -117,6 +201,12 @@ export function StudioDialogueView({ voices, onGenerated }: StudioDialogueViewPr
       return;
     }
     setError(null);
+
+    if (isBackendUnavailable() || !navigator.onLine) {
+      playDialogueLocally(nonEmpty);
+      return;
+    }
+
     setIsGenerating(true);
     try {
       const payload = nonEmpty.map((t) => {
@@ -143,17 +233,7 @@ export function StudioDialogueView({ voices, onGenerated }: StudioDialogueViewPr
     } catch (err) {
       if (err instanceof ApiError && err.fallbackEligible) {
         setError(null);
-        speakLocalDialogue(
-          nonEmpty.map((t) => {
-            const v = voiceById(t.voiceId);
-            return {
-              text: t.text.trim(),
-              language: v.language || "en-US",
-              gender: v.gender,
-            };
-          }),
-          {}
-        );
+        playDialogueLocally(nonEmpty);
       } else {
         setError(err instanceof Error ? err.message : "Failed to generate dialogue audio.");
       }

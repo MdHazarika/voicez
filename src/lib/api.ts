@@ -12,21 +12,111 @@ export class ApiError extends Error {
   }
 }
 
+let backendUnavailable = false;
+let backendProbePromise: Promise<boolean> | null = null;
+
+export function isBackendUnavailable(): boolean {
+  return backendUnavailable;
+}
+
+export function markBackendUnavailable(): void {
+  backendUnavailable = true;
+}
+
+/**
+ * Quietly probes GET /api/health once on boot to detect static hosts (e.g. Netlify)
+ * where no Express backend exists, avoiding repeated 404 network calls.
+ */
+export function probeBackendHealth(): Promise<boolean> {
+  if (backendUnavailable) return Promise.resolve(false);
+  if (backendProbePromise) return backendProbePromise;
+  if (typeof navigator !== "undefined" && !navigator.onLine) {
+    return Promise.resolve(false);
+  }
+
+  backendProbePromise = (async () => {
+    try {
+      const controller = new AbortController();
+      const timeout = window.setTimeout(() => controller.abort(), 3500);
+      const res = await fetch("/api/health", {
+        method: "GET",
+        headers: { Accept: "application/json" },
+        signal: controller.signal,
+      }).finally(() => window.clearTimeout(timeout));
+
+      const contentType = res.headers.get("content-type") || "";
+      if (!res.ok || !contentType.includes("application/json")) {
+        backendUnavailable = true;
+        return false;
+      }
+      const data = await res.json().catch(() => null);
+      if (!data || data.ok !== true) {
+        backendUnavailable = true;
+        return false;
+      }
+      return true;
+    } catch {
+      backendUnavailable = true;
+      return false;
+    }
+  })();
+
+  return backendProbePromise;
+}
+
+function isFallbackStatus(status: number): boolean {
+  return (
+    status === 0 ||
+    status === 404 ||
+    status === 405 ||
+    status === 429 ||
+    status === 502 ||
+    status === 503 ||
+    status === 504
+  );
+}
+
 async function postJson<T>(url: string, body: Record<string, unknown>): Promise<T> {
-  const res = await fetch(url, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-  });
-  const data = await res.json().catch(() => ({}));
+  if (backendUnavailable) {
+    throw new ApiError("Cloud backend unavailable on this host.", 404, true);
+  }
+  if (typeof navigator !== "undefined" && !navigator.onLine) {
+    throw new ApiError("You are currently offline.", 0, true);
+  }
+
+  let res: Response;
+  try {
+    res = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify(body),
+    });
+  } catch {
+    throw new ApiError("Unable to reach audio server.", 0, true);
+  }
+
+  const contentType = res.headers.get("content-type") || "";
+  const isJson = contentType.includes("application/json");
+  const data = isJson ? await res.json().catch(() => ({})) : {};
+
+  // Static hosts like Netlify return HTML 404 or SPA fallback HTML (200) for /api/*
+  if (!isJson && (res.ok || res.status === 404 || res.status === 405)) {
+    backendUnavailable = true;
+    throw new ApiError("Cloud backend unavailable on this host.", 404, true);
+  }
+
   if (!res.ok) {
-    const isQuota = res.status === 429 || Boolean(data?.fallbackEligible);
+    if (res.status === 404 || res.status === 405) {
+      backendUnavailable = true;
+    }
+    const eligible = isFallbackStatus(res.status) || !isJson || Boolean(data?.fallbackEligible);
     throw new ApiError(
       data?.error || `Request failed (${res.status}).`,
       res.status,
-      isQuota
+      eligible
     );
   }
+
   return data as T;
 }
 
